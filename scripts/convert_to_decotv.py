@@ -225,8 +225,8 @@ def main() -> int:
             # 使用紧凑 JSON 减小 Base58 编码后体积
             json_bytes = json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             with open(args.output_b58, "w", encoding="utf-8") as f:
+                # DecoTV 会直接解码整个响应字符串，末尾换行会导致 Base58 解码失败。
                 f.write(base58_encode(json_bytes))
-                f.write("\n")
             print(f"[INFO] Base58 配置已生成: {args.output_b58}")
         except Exception as e:
             error(f"写入 Base58 输出文件失败: {e}")
