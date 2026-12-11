@@ -2,8 +2,8 @@ name: Generate DecoTV Base58 Config
 
 on:
   schedule:
-    # 每6小时运行一次（UTC时间）
-    - cron: '0 */6 * * *'
+    # 每 3 天运行一次：UTC 00:00，即北京时间每天 08:00 的对应日期
+    - cron: '0 0 */3 * *'
   workflow_dispatch:
 
 permissions:
@@ -17,46 +17,71 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout main (upstream mirror)
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: main
-
       - name: Checkout gh-pages
         uses: actions/checkout@v4
         with:
           ref: gh-pages
-          path: gh-pages
+          fetch-depth: 1
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
+      - name: Download upstream latest.json
+        env:
+          UPSTREAM_LATEST_URL: https://raw.githubusercontent.com/mylazily/ziyuanzhan/main/docs/data/latest.json
         run: |
-          pip install requests beautifulsoup4 lxml pypinyin
+          curl --fail --location --retry 3 --retry-all-errors \
+            --connect-timeout 15 --max-time 120 \
+            --output "$RUNNER_TEMP/latest.json" "$UPSTREAM_LATEST_URL"
 
-      - name: Run monitor
+      - name: Validate upstream data
         run: |
-          cd main
-          python monitor.py
+          python3 - "$INPUT_PATH" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timedelta, timezone
 
-      - name: Convert to Base58 DecoTV config
-        run: |
-          python gh-pages/scripts/convert_to_decotv.py \
-            --input main/docs/data/latest.json \
-            --output-b58 main/docs/data/decotv.b58
+          path = sys.argv[1]
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as exc:
+              raise SystemExit(f"Invalid upstream JSON: {exc}")
 
-      - name: Update gh-pages
+          resources = data.get("resources") if isinstance(data, dict) else None
+          if not isinstance(resources, list) or not resources:
+              raise SystemExit("Upstream resources is empty or invalid")
+
+          timestamp = data.get("timestamp")
+          try:
+              updated = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+          except Exception as exc:
+              raise SystemExit(f"Invalid upstream timestamp: {exc}")
+
+          now = datetime.now(timezone.utc)
+          if updated > now + timedelta(days=1):
+              raise SystemExit(f"Upstream timestamp is in the future: {timestamp}")
+          if now - updated > timedelta(days=10):
+              raise SystemExit(f"Upstream data is stale: {timestamp}")
+
+          print(f"Validated {len(resources)} resources from {timestamp}")
+          PY
+        env:
+          INPUT_PATH: ${{ runner.temp }}/latest.json
+
+      - name: Convert to Base58
+        env:
+          INPUT_PATH: ${{ runner.temp }}/latest.json
         run: |
-          rm -rf gh-pages/docs
-          mkdir -p gh-pages/docs/data
-          cp main/docs/data/decotv.b58 gh-pages/docs/data/decotv.b58
-          cd gh-pages
+          python3 scripts/convert_to_decotv.py \
+            --input "$INPUT_PATH" \
+            --output-b58 docs/data/decotv.b58
+
+      - name: Commit changes if needed
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git diff --cached --quiet || git commit -m "📊 Update DecoTV Base58 config: $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git push
+          if git diff --quiet -- docs/data/decotv.b58; then
+            echo "No changes in decotv.b58"
+          else
+            git add docs/data/decotv.b58
+            git commit -m "Update DecoTV Base58 config"
+            git push
+          fi
